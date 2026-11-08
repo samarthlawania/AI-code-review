@@ -1,6 +1,9 @@
 from fastapi import FastAPI
 
 from app.api.routes.health import router as health_router
+from app.api.routes.repository_management import (
+    router as repository_management_router,
+)
 
 app = FastAPI(
     title="AI Code Review API",
@@ -15,3 +18,4 @@ def root() -> dict[str, str]:
 
 
 app.include_router(health_router)
+app.include_router(repository_management_router)
