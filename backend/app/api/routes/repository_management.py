@@ -10,7 +10,7 @@ from app.db.session import get_db
 from app.models.repository import Repository
 
 router = APIRouter(
-    prefix="/api/v1/repositories",
+    prefix="/repositories",
     tags=["repository_management"],
 )
 

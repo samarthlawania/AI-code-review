@@ -20,8 +20,6 @@ target_metadata = Base.metadata
 
 
 def get_database_url() -> str:
-    if settings.database_url is None:
-        raise RuntimeError("DATABASE_URL must be configured to run migrations.")
     return settings.database_url.get_secret_value()
 
 

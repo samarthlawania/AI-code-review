@@ -5,9 +5,6 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import settings
 
-if settings.database_url is None:
-    raise RuntimeError("DATABASE_URL must be configured to use the database.")
-
 engine = create_engine(
     settings.database_url.get_secret_value(),
     pool_pre_ping=True,
