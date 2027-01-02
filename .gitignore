@@ -5,6 +5,7 @@ REPO_MAP.md
 
 .env
 .env.*
+!.env.example
 !backend/.env.example
 __pycache__/
 .venv/

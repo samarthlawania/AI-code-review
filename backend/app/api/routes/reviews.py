@@ -1,94 +1,93 @@
-from datetime import UTC, datetime
+from typing import Annotated
 
-from celery.exceptions import OperationalError
-from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
-from sqlalchemy.orm import Session
+from fastapi import APIRouter, Query, status
 
-from app.db.session import get_db
-from app.models.repository import Repository
-from app.models.review_job import ReviewJob
-from app.tasks.review import execute_review
+from app.api.deps import DbSession, GitHub, Limit, Offset
+from app.models import ReviewComment, ReviewSession
+from app.models.enums import ReviewStatus
+from app.schemas.common import error_responses
+from app.schemas.review import (
+    CommentCreate,
+    CommentRead,
+    PublishResult,
+    ReviewCreate,
+    ReviewDetail,
+    ReviewRead,
+    ReviewUpdate,
+)
+from app.services import review_service
 
-router = APIRouter(prefix="/reviews", tags=["reviews"])
-
-
-class ReviewJobCreate(BaseModel):
-    repository_id: int
-    pull_request_number: int = Field(gt=0)
-
-
-class ReviewJobResponse(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
-    id: int
-    repository_id: int
-    pull_request_number: int
-    status: str
-    error_message: str | None
-    created_at: datetime
-    started_at: datetime | None
-    completed_at: datetime | None
-
-
-def _get_review_job(db: Session, review_job_id: int) -> ReviewJob:
-    job = db.get(ReviewJob, review_job_id)
-    if job is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Review job not found.",
-        )
-    return job
+router = APIRouter(tags=["reviews"])
 
 
 @router.post(
-    "",
-    response_model=ReviewJobResponse,
-    status_code=status.HTTP_202_ACCEPTED,
+    "/pull-requests/{pull_request_id}/reviews",
+    response_model=ReviewDetail,
+    status_code=status.HTTP_201_CREATED,
+    summary="Start a manual review of a pull request",
+    responses=error_responses(404, 422),
 )
-def submit_review(
-    job_data: ReviewJobCreate,
-    db: Session = Depends(get_db),
-) -> ReviewJob:
-    repository = db.get(Repository, job_data.repository_id)
-    if repository is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Repository not found.",
-        )
+def create_review(
+    pull_request_id: int, data: ReviewCreate, db: DbSession
+) -> ReviewSession:
+    return review_service.create_review(db, pull_request_id, data)
 
-    job = ReviewJob(
-        repository_id=repository.id,
-        pull_request_number=job_data.pull_request_number,
+
+@router.get("/reviews", response_model=list[ReviewRead], summary="Review history")
+def list_reviews(
+    db: DbSession,
+    pull_request_id: Annotated[int | None, Query()] = None,
+    repository_id: Annotated[int | None, Query()] = None,
+    status: Annotated[ReviewStatus | None, Query()] = None,
+    limit: Limit = 50,
+    offset: Offset = 0,
+) -> list[ReviewSession]:
+    return review_service.list_reviews(
+        db,
+        pull_request_id=pull_request_id,
+        repository_id=repository_id,
+        status=status,
+        limit=limit,
+        offset=offset,
     )
-    db.add(job)
-    db.commit()
-    db.refresh(job)
-
-    try:
-        execute_review.delay(job.id)
-    except OperationalError as exc:
-        job.status = "failed"
-        job.error_message = f"Unable to enqueue review job: {exc}"
-        job.completed_at = datetime.now(UTC)
-        db.commit()
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Review job could not be queued.",
-        ) from exc
-
-    return job
 
 
-@router.get("", response_model=list[ReviewJobResponse])
-def list_review_jobs(db: Session = Depends(get_db)) -> list[ReviewJob]:
-    return list(db.scalars(select(ReviewJob).order_by(ReviewJob.id)).all())
+@router.get(
+    "/reviews/{review_id}",
+    response_model=ReviewDetail,
+    summary="Get a review with its comments and findings",
+    responses=error_responses(404),
+)
+def get_review(review_id: int, db: DbSession) -> ReviewSession:
+    return review_service.get_review(db, review_id)
 
 
-@router.get("/{review_job_id}", response_model=ReviewJobResponse)
-def get_review_job(
-    review_job_id: int,
-    db: Session = Depends(get_db),
-) -> ReviewJob:
-    return _get_review_job(db, review_job_id)
+@router.patch(
+    "/reviews/{review_id}",
+    response_model=ReviewDetail,
+    summary="Update the summary, or complete / reopen a review",
+    responses=error_responses(404, 422),
+)
+def update_review(review_id: int, data: ReviewUpdate, db: DbSession) -> ReviewSession:
+    return review_service.update_review(db, review_id, data)
+
+
+@router.post(
+    "/reviews/{review_id}/comments",
+    response_model=CommentRead,
+    status_code=status.HTTP_201_CREATED,
+    summary="Add a general or line-specific comment to a review",
+    responses=error_responses(404, 409, 422),
+)
+def add_comment(review_id: int, data: CommentCreate, db: DbSession) -> ReviewComment:
+    return review_service.add_comment(db, review_id, data)
+
+
+@router.post(
+    "/reviews/{review_id}/publish",
+    response_model=PublishResult,
+    summary="Publish unpublished review comments to the GitHub pull request",
+    responses=error_responses(404, 409, 502, 503),
+)
+def publish_review(review_id: int, db: DbSession, github: GitHub) -> PublishResult:
+    return review_service.publish_review(db, review_id, github)

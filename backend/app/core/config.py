@@ -1,3 +1,4 @@
+from functools import cached_property
 from pathlib import Path
 from typing import Literal
 
@@ -6,25 +7,21 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    app_name: str = Field(default="AI Code Review API", min_length=1)
-    app_env: Literal["development", "production"] = "development"
+    app_name: str = Field(default="Code Review Platform API", min_length=1)
+    app_env: Literal["development", "production", "test"] = "development"
     api_version: str = Field(default="v1", pattern=r"^v[1-9][0-9]*$")
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
     cors_allowed_origins: list[AnyHttpUrl] = Field(default_factory=list)
 
     database_url: SecretStr = Field(min_length=1)
-    redis_url: SecretStr | None = None
-    celery_broker_url: SecretStr | None = None
-    celery_result_backend: SecretStr | None = None
 
-    llm_provider: Literal["openai", "gemini", "ollama"] = "openai"
-    openai_api_key: SecretStr | None = None
-    gemini_api_key: SecretStr | None = None
-    ollama_base_url: str | None = None
-
+    github_api_url: str = "https://api.github.com"
     github_app_id: int | None = None
+    github_private_key: SecretStr | None = None
     github_private_key_path: Path | None = None
     github_webhook_secret: SecretStr | None = None
+    github_token: SecretStr | None = None
+    github_timeout_seconds: float = Field(default=15.0, gt=0)
 
     @field_validator("log_level", mode="before")
     @classmethod
@@ -43,12 +40,23 @@ class Settings(BaseSettings):
         return origins
 
     @property
-    def broker_url(self) -> SecretStr:
-        return self.celery_broker_url or self.redis_url or SecretStr("redis://localhost:6379/0")
+    def api_prefix(self) -> str:
+        return f"/api/{self.api_version}"
+
+    @cached_property
+    def github_app_private_key(self) -> str | None:
+        if self.github_private_key is not None:
+            return self.github_private_key.get_secret_value().replace("\\n", "\n")
+        if self.github_private_key_path is not None:
+            return self.github_private_key_path.read_text(encoding="utf-8")
+        return None
 
     @property
-    def result_backend(self) -> SecretStr:
-        return self.celery_result_backend or self.redis_url or SecretStr("redis://localhost:6379/1")
+    def github_app_configured(self) -> bool:
+        return self.github_app_id is not None and (
+            self.github_private_key is not None
+            or self.github_private_key_path is not None
+        )
 
     model_config = SettingsConfigDict(
         env_file=Path(__file__).resolve().parents[2] / ".env",
